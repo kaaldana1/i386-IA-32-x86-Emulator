@@ -1,0 +1,3 @@
+# 680x (inc eax; add eax,edx), no loops: 170 IR-only blocks run once
+EAX=680 ECX=0 EIP=2040 ZF=0
+exit=0

@@ -1,0 +1,3 @@
+# 180 x (7 inc + add eax,edx), no loops: 180 IR blocks; hybrid scans 7 eligible instrs before falling back
+EAX=33120 ECX=0 EIP=1620 ZF=0
+exit=0

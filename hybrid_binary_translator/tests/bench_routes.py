@@ -8,8 +8,9 @@ Routes:
   ir_opt  - hybrid_binary_translator --optimize_ir <bin> (IR route with the dead-ZF pass)
 
 Usage:
-  tests/bench_routes.py [--reps N] [--interp PATH] [--translator PATH]
-                        [--extra-interp NAME=PATH ...] [--gen-loops N,N,...] [--out CSV | --append CSV]
+  tests/bench_routes.py [--reps N] [--interleave] [--skip ROUTE,...] [--cases DIR]
+                        [--interp PATH] [--translator PATH] [--extra-interp NAME=PATH ...]
+                        [--gen-loops N,N,...] [--timeout SECONDS] [--out CSV | --append CSV]
 """
 import argparse
 import csv
@@ -40,7 +41,6 @@ def run(cmd, timeout):
 def bin_to_text(bin_path, txt_path):
     data = bin_path.read_bytes()
     hex_bytes = [f"{b:02X}" for b in data] + ["F4"]
-    # 16 bytes per line: the interpreter's loader reads 200-char chunks and splits longer lines mid-byte
     txt_path.write_text("\n".join(" ".join(hex_bytes[i:i + 16]) for i in range(0, len(hex_bytes), 16)) + "\n")
 
 
@@ -52,7 +52,6 @@ def expected_output(bin_path):
 
 
 def loop_bin(iterations):
-    # mov eax,0 ; mov ecx,-N ; L: inc eax ; inc ecx ; jne L   (same shape as big_loop)
     return (b"\xB8" + struct.pack("<I", 0) + b"\xB9" + struct.pack("<i", -iterations)
             + b"\x40\x41\x75\xFC")
 
@@ -71,6 +70,10 @@ def main():
     ap.add_argument("--out", default=str(TESTS_DIR / "output" / "route_times.csv"))
     ap.add_argument("--append", metavar="CSV",
                     help="append rows to this existing CSV (same route columns) instead of writing a new one")
+    ap.add_argument("--interleave", action="store_true",
+                    help="cycle through the routes on every rep instead of running all reps of one route at a time")
+    ap.add_argument("--skip", default="", metavar="ROUTE,...",
+                    help="routes to leave blank in the CSV, e.g. interp,interp_O2 for long translator-only runs")
     args = ap.parse_args()
 
     for exe in [args.translator, args.interp]:
@@ -101,18 +104,8 @@ def main():
     baseline_cmd = {name: fn(empty_bin, hlt_txt) for name, fn in routes}
     baseline_samples = {name: [] for name, _ in routes}
 
-    def measure(name, cmd):
-        """Returns (median net ms, median raw ms, output, exit code)."""
-        run(baseline_cmd[name], args.timeout)  # warm-up
-        run(cmd, args.timeout)
-        raw, net = [], []
-        for _ in range(args.reps):
-            base_dt, _, _ = run(baseline_cmd[name], args.timeout)
-            dt, out, code = run(cmd, args.timeout)
-            baseline_samples[name].append(base_dt)
-            raw.append(dt)
-            net.append(dt - base_dt)
-        return statistics.median(net) / 1e6, statistics.median(raw) / 1e6, out, code
+    skip = set(filter(None, args.skip.split(",")))
+    measured = [name for name, _ in routes if name not in skip]
 
     rows = []
     for b in bins:
@@ -120,8 +113,25 @@ def main():
         bin_to_text(b, t)
         row = {"bin": b.stem, "bytes": b.stat().st_size}
         exp = expected_output(b)
-        for name, fn in routes:
-            net_ms, raw_ms, out, code = measure(name, fn(b, t))
+        cmds = {name: fn(b, t) for name, fn in routes if name in measured}
+        raw, net, last = {n: [] for n in cmds}, {n: [] for n in cmds}, {}
+        for name, cmd in cmds.items():  # warm-up
+            run(baseline_cmd[name], args.timeout)
+            run(cmd, args.timeout)
+        if args.interleave:
+            order = [name for _ in range(args.reps) for name in cmds]
+        else:
+            order = [name for name in cmds for _ in range(args.reps)]
+        for name in order:
+            base_dt, _, _ = run(baseline_cmd[name], args.timeout)
+            dt, out, code = run(cmds[name], args.timeout)
+            baseline_samples[name].append(base_dt)
+            raw[name].append(dt)
+            net[name].append(dt - base_dt)
+            last[name] = (out, code)
+        for name in cmds:
+            net_ms, raw_ms = statistics.median(net[name]) / 1e6, statistics.median(raw[name]) / 1e6
+            out, code = last[name]
             row[f"{name}_ms"] = round(net_ms, 4)
             row[f"{name}_raw_ms"] = round(raw_ms, 4)
             if name in ("hybrid", "ir", "ir_opt"):
@@ -130,7 +140,7 @@ def main():
             else:
                 row[f"{name}_result"] = out.splitlines()[-1] if out else f"exit={code}"
         rows.append(row)
-        print(f"{b.stem:20s} " + "  ".join(f"{n}={row[f'{n}_ms']:8.3f}ms" for n, _ in routes))
+        print(f"{b.stem:20s} " + "  ".join(f"{n}={row[f'{n}_ms']:8.3f}ms" for n in measured))
 
     names = [n for n, _ in routes]
     fields = (["bin", "bytes"] + [f"{n}_ms" for n in names] + [f"{n}_raw_ms" for n in names]
@@ -152,8 +162,9 @@ def main():
             w.writeheader()
         w.writerows(rows)
         w.writerow({"bin": "#baseline",
-                    **{f"{n}_raw_ms": round(statistics.median(baseline_samples[n]) / 1e6, 4) for n in names}})
-    print(f"\nwrote {out_path}  (*_ms = median of (run - paired baseline run), {args.reps} reps; "
+                    **{f"{n}_raw_ms": round(statistics.median(baseline_samples[n]) / 1e6, 4) for n in measured}})
+    print(f"\nwrote {out_path}  (*_ms = median of (run - paired baseline run), {args.reps} reps"
+          f"{', interleaved' if args.interleave else ''}; "
           f"*_raw_ms = median wall time)")
 
 

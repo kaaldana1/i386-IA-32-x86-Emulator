@@ -1,0 +1,3 @@
+# same shape as loop_mixed_10M with inc eax in place of add eax,edx: both blocks direct-eligible (control)
+EAX=20000000 ECX=0 EIP=20 ZF=1
+exit=0

@@ -1,0 +1,3 @@
+# 96 x [8 inc (direct block); 7 inc + add eax,edx (IR block)], no loops: 96 direct + 96 IR blocks run once
+EAX=23856 ECX=0 EIP=1632 ZF=0
+exit=0

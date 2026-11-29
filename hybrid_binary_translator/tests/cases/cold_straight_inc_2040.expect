@@ -1,0 +1,3 @@
+# 2040x inc (eax,edx,ebx rotating), no loops: 255 direct-eligible blocks run once
+EAX=680 ECX=0 EIP=2040 ZF=0
+exit=0
